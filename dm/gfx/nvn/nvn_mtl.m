@@ -12533,19 +12533,20 @@ static int gsb_host_ok(const tex_t *t, id<MTLTexture> mt) {
     return mt && bpb && mt.sampleCount == 1 && !mtl_fmt_depth(mt.pixelFormat) && mt.pixelFormat != MTLPixelFormatStencil8 && mtl_pf_block_bytes(mt.pixelFormat) == (size_t)bpb
            && !fmt_compressed(t->d.format) == !mtl_fmt_block(mt.pixelFormat) && mt.width == t->d.width && (mt.textureType != MTLTextureType3D || mt.depth == t->d.depth);
 }
-// Storage stored into in the command buffer being encoded, [lo, hi) (g_cbgen counts the main command buffers committed); a store that finds the set full holds all storage until it is committed
-static uint64_t g_gsbh_gen; static uint64_t g_gsbh_lo[64], g_gsbh_hi[64]; static int g_gsbh_n, g_gsbh_full;
+// Storage stored into in the command buffer being encoded, [lo, hi) (g_cbgen counts the main command buffers committed). The set grows: a full one
+// held all storage, so no texture the CPU had written since was uploaded, and a copy out of one stored its old bytes into the destination for good (The Adventures of Elliot)
+static uint64_t g_gsbh_gen; static struct { uint64_t lo, hi; } *g_gsbh; static int g_gsbh_n, g_gsbh_cap;
 static void gsb_hold(const void *mem, uint64_t size) {
     uint64_t lo = (uint64_t)(uintptr_t)mem, hi = lo + size;
-    if (g_gsbh_gen != g_cbgen + 1) { g_gsbh_gen = g_cbgen + 1; g_gsbh_n = g_gsbh_full = 0; }
-    for (int i = 0; i < g_gsbh_n; i++) if (g_gsbh_lo[i] <= lo && hi <= g_gsbh_hi[i]) return;
-    if (g_gsbh_n == (int)(sizeof g_gsbh_lo / sizeof g_gsbh_lo[0])) g_gsbh_full = 1; else { g_gsbh_lo[g_gsbh_n] = lo; g_gsbh_hi[g_gsbh_n++] = hi; }
+    if (g_gsbh_gen != g_cbgen + 1) { g_gsbh_gen = g_cbgen + 1; g_gsbh_n = 0; }
+    for (int i = 0; i < g_gsbh_n; i++) if (g_gsbh[i].lo <= lo && hi <= g_gsbh[i].hi) return;
+    if (g_gsbh_n == g_gsbh_cap) { g_gsbh_cap = g_gsbh_cap ? 2 * g_gsbh_cap : 64; g_gsbh = realloc_or_die(g_gsbh, (size_t)g_gsbh_cap * sizeof *g_gsbh, "gsb_hold"); }
+    g_gsbh[g_gsbh_n].lo = lo; g_gsbh[g_gsbh_n++].hi = hi;
 }
 static int gsb_held(const void *mem, uint64_t size) {
     if (g_gsbh_gen != g_cbgen + 1) return 0;
-    if (g_gsbh_full) return 1;
     uint64_t lo = (uint64_t)(uintptr_t)mem, hi = lo + size;
-    for (int i = 0; i < g_gsbh_n; i++) if (lo < g_gsbh_hi[i] && g_gsbh_lo[i] < hi) return 1;
+    for (int i = 0; i < g_gsbh_n; i++) if (lo < g_gsbh[i].hi && g_gsbh[i].lo < hi) return 1;
     return 0;
 }
 // A store's place in the storage: bytes [xb0, xb1) of block rows [by0, by0 + rows) of level `level`, n images from `slice` (layers, or a 3D level's depth planes); tx..th: the region

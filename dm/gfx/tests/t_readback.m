@@ -388,6 +388,15 @@ static void copy_stream(void) { @autoreleasepool {
     bad = 0; for (uint64_t i = lo[0][1]; i < hi[0][1]; i++) bad += m[OFF + i] != 0x55;
     EXPECT("the store is in the storage, every byte of the level", 0, bad);
     EXPECT("and the CPU write", 0x66, m[OFF + lo[2][0] + 3]);
+    // Stores into more storages than the set first holds, none of them this texture's (The Adventures of Elliot: up to 394 in one command buffer): each is held, and a CPU write into this one is uploaded
+    enum { MANY = 200 };
+    mtl_sub_begin(); int held = 0;
+    for (int i = 0; i < MANY; i++) gsb_hold(m + OUT + 256 * i, 128);
+    for (int i = 0; i < MANY; i++) held += gsb_held(m + OUT + 256 * i, 128) && !gsb_held(m + OUT + 256 * i + 128, 128);
+    EXPECT("many stores in one command buffer: each storage is held, and nothing between them", MANY, held);
+    uint64_t r3 = g_pkg_reuploads; m[OFF + lo[2][0] + 3] = 0x67; tex_mtl(t);
+    EXPECT("... and a CPU write into another texture is uploaded", 1, (int)(g_pkg_reuploads - r3));
+    mtl_wait(mtl_sub_commit(), 5000000000ull); EXPECT("many stores GPU success", 0, mtl_last_commit_error());
     mtl_finish_gpu();   // the re-upload's batch, before another queue reads its texture
     {   // the new host texture, read on the GPU: the stored level
         id<MTLBuffer> rb = [g_dev newBufferWithLength:(size_t)W * W * 4 options:MTLResourceStorageModeShared];
